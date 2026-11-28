@@ -1,4 +1,4 @@
-import os, json, ssl, urllib.request, datetime, base64, pathlib
+import os, json, ssl, urllib.request, datetime, base64, pathlib, time
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
@@ -32,6 +32,7 @@ def collect():
     index={k:s for s in shares+bonds for k in [s.get("uid"),s.get("figi")] if k}
     result=[]
     coupon_cache={}
+    history_cache={}
     now=datetime.datetime.now(datetime.timezone.utc)
     for a in accounts:
         if a.get("status")!="ACCOUNT_STATUS_OPEN": continue
@@ -48,8 +49,15 @@ def collect():
                     coupon_cache[uid]=[{"date":c.get("couponDate","")[:10],"amount":num(c.get("payOneBond"))} for c in events if c.get("payOneBond",{}).get("currency")=="rub"]
                 except Exception:
                     coupon_cache[uid]=None
-            positions.append({"ticker":m.get("ticker") or x.get("figi") or "—","name":m.get("name",""),"type":t,"quantity":num(x.get("quantity")),"average":money(x.get("averagePositionPrice")),"current":money(x.get("currentPrice")),"yield":num(x.get("expectedYield")),"uid":uid,"figi":x.get("figi",""),"coupons":coupon_cache.get(uid) if t=="bond" else None})
-        result.append({"name":a.get("name") or "Брокерский счёт","total":money(p.get("totalAmountPortfolio")),"positions":positions})
+            if t=="share" and uid and uid not in history_cache:
+                try:
+                    candles=call("MarketDataService","GetCandles",{"instrumentId":uid,"from":(now-datetime.timedelta(days=180)).isoformat(),"to":now.isoformat(),"interval":"CANDLE_INTERVAL_DAY"}).get("candles",[])
+                    history_cache[uid]=sorted([[c["time"],num(c["close"]),int(c.get("volume",0))] for c in candles if c.get("isComplete") and num(c.get("close"))>0],key=lambda c:c[0])
+                except Exception:
+                    history_cache[uid]=None
+                time.sleep(.3)
+            positions.append({"ticker":m.get("ticker") or x.get("ticker") or x.get("figi") or "—","name":m.get("name",""),"type":t,"quantity":num(x.get("quantity")),"average":money(x.get("averagePositionPrice")),"current":money(x.get("currentPrice")),"yield":num(x.get("expectedYield")) if x.get("expectedYield") is not None else None,"nkd":money(x.get("currentNkd")),"history":history_cache.get(uid) if t=="share" else None,"uid":uid,"figi":x.get("figi",""),"coupons":coupon_cache.get(uid) if t=="bond" else None})
+        result.append({"name":a.get("name") or "Брокерский счёт","total":money(p.get("totalAmountPortfolio")),"accountYieldPct":num(p.get("expectedYield")) if p.get("expectedYield") is not None else None,"positions":positions})
     return {"updated":datetime.datetime.now(datetime.timezone.utc).isoformat(),"accounts":result}
 try:
     payload=json.dumps(collect(),ensure_ascii=False).encode()
